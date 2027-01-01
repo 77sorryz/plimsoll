@@ -89,6 +89,43 @@ Each preset in the Training Lab is verified by the test suite to match its expec
 
 ---
 
+## A run it actually did
+
+The first real run was PricePilot's price-ratio model: seven features per product — cost, selling
+price, stock, units sold, rating, category code, demand forecast — predicting the selling-to-cost
+ratio that a price optimiser should charge.
+
+The model it replaced was not a fit. `MLPriceOptimizer` trained a fallback regressor whose `predict`
+returns the mean of the feature row, through a scaler that averaged all seven columns into one
+number. On a held-out sample of 24 products that scores **R² -133.25** — worse than answering with
+the average — and for the repo's own sample product it produces a ratio of **-0.56**, a price of
+-28.12 on a cost of 50.
+
+The replacement is a gradient-descent least-squares fit, standardised per column, instrumented with
+`plimsoll.train` and `plimsoll.diagnose`:
+
+```text
+plimsoll: numerical health - SAFE
+  loss      3.811e+00 -> 1.667e-03 over 600 steps
+  grad      demand.bias: last 1.85e-15, max 3.70e+00, zero 0%
+  grad      demand.weight: last 1.17e-03, max 1.27e+00, zero 0%
+  ok        no_plateau: flat because the loss has already converged
+  ok        vanishing:demand.bias: mean gradient 1.86e-15, small because the loss has converged
+```
+
+96 products, 600 epochs, R² 0.945 on the 24 held out.
+
+What it flagged, and why the wording matters: three checks came back `ok` *because the loss had
+converged* rather than because they were measured inside their limits. The bias gradient had fallen
+to 1.86e-15 and the last fifth of the loss curve was flat — the two things that also describe a
+collapsed model. The report says which one it is by looking at the loss, and here it was convergence:
+3.81 down to 0.00167, still falling, nothing near the 1e3 ceiling. Without that distinction a
+converged run and a dead one print the same small numbers.
+
+What it does not tell you: 0.945 is not 1.0 because the ratio is roughly a log function of cost and a
+linear model cannot bend. The verdict says the fit is healthy; it does not say the model is the right
+shape. Those are different questions, and only the first one is a load line.
+
 ## What It Catches
 
 | Check | Severity | Meaning |
