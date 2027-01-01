@@ -255,6 +255,10 @@ python examples/diagnose_run.py 20        # diverging run (exits 1)
 
 CI runs `ruff check .` and `pytest` across Python 3.10, 3.11, 3.12, and 3.13 (see [.github/workflows/ci.yml](.github/workflows/ci.yml)). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
+## Where to start
+
+New here? The [good first issues](https://github.com/Tuhin-SnapD/plimsoll/labels/good%20first%20issue) are each scoped to one file, and [CONTRIBUTING.md](CONTRIBUTING.md) has the two commands CI runs. Anything that looks wrong is worth an issue; the format in the existing ones (what happens, how to reproduce it, what you expected) makes it easy to act on.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
