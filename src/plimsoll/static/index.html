@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>plimsoll — A load line for training loops</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="12" fill="none" stroke="currentColor" stroke-width="2.6" />
+          <line x1="4" y1="20" x2="36" y2="20" stroke="var(--accent-safe)" stroke-width="2.8" stroke-linecap="round" />
+          <line x1="20" y1="5" x2="20" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <div>
+          <div class="brand-name">plimsoll <span class="version-pill" id="version-pill">v1.0.0</span></div>
+          <div class="brand-sub">A load line for training loops</div>
+        </div>
+      </div>
+
+      <nav class="topnav" aria-label="Workspace tabs">
+        <button class="tab-btn active" data-tab="lab" type="button">Training Lab</button>
+        <button class="tab-btn" data-tab="gradcheck" type="button">Gradient Check</button>
+        <button class="tab-btn" data-tab="import" type="button">Diagnose JSON</button>
+        <button class="tab-btn" data-tab="guide" type="button">How It Works</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="status-dot" id="server-status" title="Local diagnostic API">API ready</span>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle light/dark theme">
+          <span id="theme-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Explainer Band -->
+      <section class="hero" aria-label="Overview">
+        <div class="hero-copy">
+          <p class="eyebrow">NumPy-only · Zero framework · Machine-readable verdicts</p>
+          <h1>Read the numerical health of a training run at a glance.</h1>
+          <p class="hero-lead">
+            Named after the load line painted on a ship’s hull, <strong>plimsoll</strong> watches
+            your <em>loss curve</em>, per-layer <em>gradient norms</em>, and <em>zero-gradient share</em>
+            — flagging NaNs, divergence, plateaus, vanishing, exploding, and dead neurons before you
+            waste another hour of compute.
+          </p>
+          <div class="pipeline-strip" aria-label="Diagnostic pipeline">
+            <div class="pipe-step">
+              <span class="pipe-index">1</span>
+              <div>
+                <strong>Record</strong>
+                <span>losses, grad norms, zero%</span>
+              </div>
+            </div>
+            <span class="pipe-arrow" aria-hidden="true">→</span>
+            <div class="pipe-step">
+              <span class="pipe-index">2</span>
+              <div>
+                <strong>Check 7 marks</strong>
+                <span>finite, diverging, vanishing…</span>
+              </div>
+            </div>
+            <span class="pipe-arrow" aria-hidden="true">→</span>
+            <div class="pipe-step">
+              <span class="pipe-index">3</span>
+              <div>
+                <strong>Verdict</strong>
+                <span>SAFE · CAUTION · OVERLOAD</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-gauge-card" id="gauge-card">
+          <div class="gauge-header">
+            <span class="gauge-title">Hull Load Line</span>
+            <span class="verdict-pill safe" id="hero-verdict-pill">SAFE</span>
+          </div>
+          <svg class="plimsoll-svg" id="plimsoll-gauge" viewBox="0 0 320 170" role="img" aria-label="Live Plimsoll load line indicator">
+            <defs>
+              <clipPath id="water-clip">
+                <rect x="0" y="0" width="320" height="170" rx="10" />
+              </clipPath>
+            </defs>
+            <g clip-path="url(#water-clip)">
+              <!-- Hull backdrop -->
+              <rect x="0" y="0" width="320" height="170" class="gauge-sky" />
+              <!-- Water layer (y moved by JS) -->
+              <rect id="gauge-water" x="0" y="108" width="320" height="120" class="gauge-water" />
+              <path id="gauge-wave" d="M0 108 Q40 102 80 108 T160 108 T240 108 T320 108 L320 170 L0 170 Z" class="gauge-wave" />
+              <!-- Load line marks -->
+              <line x1="204" y1="42" x2="256" y2="42" class="mark-line overload" />
+              <text x="262" y="46" class="mark-label overload">OL overload</text>
+
+              <line x1="204" y1="76" x2="256" y2="76" class="mark-line caution" />
+              <text x="262" y="80" class="mark-label caution">CT caution</text>
+
+              <line x1="204" y1="110" x2="256" y2="110" class="mark-line safe" />
+              <text x="262" y="114" class="mark-label safe">SF safe</text>
+
+              <!-- Classic Plimsoll Circle -->
+              <circle cx="122" cy="84" r="32" fill="none" class="plimsoll-ring" stroke-width="5" />
+              <line x1="68" y1="84" x2="176" y2="84" class="plimsoll-bar" stroke-width="5" stroke-linecap="round" />
+              <line x1="122" y1="36" x2="122" y2="124" class="plimsoll-stem" stroke-width="3" stroke-linecap="round" opacity="0.55" />
+              <text x="74" y="75" class="plimsoll-glyph">P</text>
+              <text x="158" y="75" class="plimsoll-glyph">L</text>
+
+              <!-- Indicator line -->
+              <g id="gauge-pointer" transform="translate(0, 110)">
+                <polygon points="186,0 198,-6 198,6" class="pointer-arrow" />
+                <line x1="18" y1="0" x2="186" y2="0" class="pointer-line" stroke-dasharray="5 4" />
+              </g>
+            </g>
+          </svg>
+          <p class="gauge-caption" id="gauge-caption">
+            Loss stays finite, falls cleanly, and gradients remain inside their marks.
+          </p>
+        </div>
+      </section>
+
+      <!-- TAB 1: TRAINING LAB -->
+      <section class="tab-panel active" id="panel-lab">
+        <div class="presets-bar">
+          <div class="presets-label">Try a scenario:</div>
+          <div class="presets-list" id="presets-list"></div>
+        </div>
+
+        <div class="lab-grid">
+          <!-- Controls Sidebar -->
+          <aside class="panel controls-panel">
+            <div class="panel-head">
+              <h2>Run Configuration</h2>
+              <button class="text-btn" id="reset-btn" type="button">Reset</button>
+            </div>
+
+            <form id="run-form" class="controls-form" novalidate>
+              <div class="field">
+                <label for="dataset-select">Dataset</label>
+                <select id="dataset-select" name="dataset">
+                  <option value="xor">xor (4 points · MSE)</option>
+                  <option value="blobs">blobs (3 classes · Cross-Entropy)</option>
+                  <option value="regression">regression (y = 2x − 1 · MSE)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="hidden-input">Hidden layers <span class="hint">comma-separated</span></label>
+                <input id="hidden-input" name="hidden" type="text" value="8, 8" placeholder="8, 8" />
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="steps-input">Steps</label>
+                  <input id="steps-input" name="steps" type="number" min="0" max="5000" step="10" value="400" />
+                </div>
+                <div class="field">
+                  <label for="seed-input">Seed</label>
+                  <input id="seed-input" name="seed" type="number" min="0" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="lr-input">Learning rate <span class="hint" id="lr-badge">0.3</span></label>
+                <input id="lr-input" name="lr" type="number" min="0" max="10000" step="any" value="0.3" />
+                <input id="lr-slider" type="range" min="-4" max="1.5" step="0.05" value="-0.52" aria-label="Learning rate log slider" />
+                <div class="range-marks">
+                  <span>1e-4</span><span>0.01</span><span>0.1</span><span>1</span><span>30</span>
+                </div>
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="momentum-input">Momentum</label>
+                  <input id="momentum-input" name="momentum" type="number" min="0" max="1" step="0.05" value="0" />
+                </div>
+                <div class="field">
+                  <label for="clip-input">Clip norm <span class="hint">optional</span></label>
+                  <input id="clip-input" name="clip_norm" type="number" min="0.001" step="any" placeholder="off" />
+                </div>
+              </div>
+
+              <details class="thresholds-box">
+                <summary>Diagnostic thresholds <span class="hint">arguments, not constants</span></summary>
+                <div class="thresholds-grid">
+                  <div class="field">
+                    <label for="th-vanishing">Vanishing floor</label>
+                    <input id="th-vanishing" type="number" min="0" step="any" value="1e-7" />
+                  </div>
+                  <div class="field">
+                    <label for="th-exploding">Exploding ceiling</label>
+                    <input id="th-exploding" type="number" min="1e-12" step="any" value="1000" />
+                  </div>
+                  <div class="field">
+                    <label for="th-dead">Dead fraction</label>
+                    <input id="th-dead" type="number" min="0" max="1" step="0.05" value="0.9" />
+                  </div>
+                  <div class="field">
+                    <label for="th-plateau">Plateau tolerance</label>
+                    <input id="th-plateau" type="number" min="0" step="any" value="0.001" />
+                  </div>
+                </div>
+              </details>
+
+              <button class="primary-btn" id="run-btn" type="submit">
+                Run &amp; Diagnose
+              </button>
+              <p class="form-error" id="run-error" role="alert" hidden></p>
+            </form>
+          </aside>
+
+          <!-- Results Area -->
+          <div class="results-col">
+            <div class="panel verdict-banner safe" id="verdict-banner">
+              <div class="verdict-main">
+                <div class="verdict-title-row">
+                  <span class="verdict-pill safe" id="verdict-pill">SAFE</span>
+                  <span class="meta-badge" id="converged-badge">converged</span>
+                  <span class="meta-badge neutral" id="loss-type-badge">mse</span>
+                </div>
+                <p class="verdict-summary" id="verdict-summary">
+                  Loading initial training diagnostic…
+                </p>
+              </div>
+              <div class="verdict-actions">
+                <button class="secondary-btn" id="copy-cli-btn" type="button">Copy CLI</button>
+              </div>
+            </div>
+
+            <div class="kpi-grid" id="kpi-grid">
+              <div class="kpi-card">
+                <span class="kpi-label">First loss</span>
+                <strong class="kpi-value" id="kpi-first">—</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Final loss</span>
+                <strong class="kpi-value" id="kpi-last">—</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Best loss</span>
+                <strong class="kpi-value" id="kpi-best">—</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Flags</span>
+                <strong class="kpi-value" id="kpi-flags">—</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Params</span>
+                <strong class="kpi-value" id="kpi-params">—</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Runtime</span>
+                <strong class="kpi-value" id="kpi-time">—</strong>
+              </div>
+            </div>
+
+            <!-- Charts -->
+            <div class="panel chart-panel">
+              <div class="panel-head">
+                <div>
+                  <h3>Loss curve</h3>
+                  <span class="panel-sub" id="loss-chart-sub">Hover chart to inspect individual steps</span>
+                </div>
+                <div class="segmented" role="group" aria-label="Loss Y axis scale">
+                  <button type="button" class="seg-btn active" data-loss-scale="log">Log</button>
+                  <button type="button" class="seg-btn" data-loss-scale="linear">Linear</button>
+                </div>
+              </div>
+              <div class="chart-wrap" id="loss-chart"></div>
+            </div>
+
+            <div class="charts-two-col">
+              <div class="panel chart-panel">
+                <div class="panel-head">
+                  <div>
+                    <h3>Gradient norm by layer</h3>
+                    <span class="panel-sub">Log scale · dashed lines show floor &amp; ceiling</span>
+                  </div>
+                </div>
+                <div class="layer-legend" id="grad-legend"></div>
+                <div class="chart-wrap" id="grad-chart"></div>
+              </div>
+
+              <div class="panel chart-panel">
+                <div class="panel-head">
+                  <div>
+                    <h3>Zero-gradient fraction</h3>
+                    <span class="panel-sub">Share of each parameter’s gradient equal to 0</span>
+                  </div>
+                </div>
+                <div class="layer-legend" id="dead-legend"></div>
+                <div class="chart-wrap" id="dead-chart"></div>
+              </div>
+            </div>
+
+            <!-- Checks Matrix -->
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h3>Health Checks</h3>
+                  <span class="panel-sub" id="checks-count">—</span>
+                </div>
+                <div class="segmented" role="group" aria-label="Filter checks">
+                  <button type="button" class="seg-btn active" data-check-filter="all">All</button>
+                  <button type="button" class="seg-btn" data-check-filter="flagged">Flagged</button>
+                  <button type="button" class="seg-btn" data-check-filter="ok">OK</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Check</th>
+                      <th>Category</th>
+                      <th>Measured</th>
+                      <th>Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody id="checks-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Raw Report Outputs -->
+            <div class="panel">
+              <div class="panel-head">
+                <div class="segmented" role="group" aria-label="Output format">
+                  <button type="button" class="seg-btn active" data-out-tab="text">report.text()</button>
+                  <button type="button" class="seg-btn" data-out-tab="json">report.to_dict()</button>
+                  <button type="button" class="seg-btn" data-out-tab="python">Python snippet</button>
+                </div>
+                <div class="btn-row">
+                  <button class="secondary-btn" id="copy-output-btn" type="button">Copy</button>
+                  <button class="secondary-btn" id="download-json-btn" type="button">Download JSON</button>
+                </div>
+              </div>
+              <pre class="code-output" id="raw-output"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: GRADIENT CHECK -->
+      <section class="tab-panel" id="panel-gradcheck">
+        <div class="lab-grid">
+          <aside class="panel controls-panel">
+            <div class="panel-head">
+              <h2>Finite-Difference Check</h2>
+            </div>
+            <p class="panel-desc">
+              Compares analytic gradients from <code>loss.backward()</code> against central finite
+              differences on a random sample of entries per parameter.
+            </p>
+            <form id="gradcheck-form" class="controls-form" novalidate>
+              <div class="field">
+                <label for="gc-dataset">Dataset</label>
+                <select id="gc-dataset">
+                  <option value="xor">xor</option>
+                  <option value="blobs">blobs</option>
+                  <option value="regression">regression</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="gc-hidden">Hidden layers</label>
+                <input id="gc-hidden" type="text" value="4" />
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="gc-eps">Step (eps)</label>
+                  <input id="gc-eps" type="number" step="any" value="1e-6" />
+                </div>
+                <div class="field">
+                  <label for="gc-samples">Samples / param</label>
+                  <input id="gc-samples" type="number" min="1" max="64" value="8" />
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="gc-atol">atol</label>
+                  <input id="gc-atol" type="number" step="any" value="1e-6" />
+                </div>
+                <div class="field">
+                  <label for="gc-rtol">rtol</label>
+                  <input id="gc-rtol" type="number" step="any" value="1e-4" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="gc-seed">Seed</label>
+                <input id="gc-seed" type="number" min="0" value="0" />
+              </div>
+              <label class="checkbox-row">
+                <input id="gc-simulate-bug" type="checkbox" />
+                <span>Simulate broken backward() (detached graph)</span>
+              </label>
+              <button class="primary-btn" id="gc-run-btn" type="submit">Run Gradient Check</button>
+              <p class="form-error" id="gc-error" role="alert" hidden></p>
+            </form>
+          </aside>
+
+          <div class="results-col">
+            <div class="panel verdict-banner safe" id="gc-banner">
+              <div class="verdict-main">
+                <div class="verdict-title-row">
+                  <span class="verdict-pill safe" id="gc-pill">OK</span>
+                  <span class="meta-badge neutral" id="gc-time">—</span>
+                </div>
+                <p class="verdict-summary" id="gc-summary">Run a gradient check to inspect each parameter tensor.</p>
+              </div>
+              <button class="secondary-btn" id="gc-copy-cli" type="button">Copy CLI</button>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Parameter Error Breakdown</h3>
+                <span class="panel-sub">Green bar stays below tolerance; red flags a bad backward op</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Parameter</th>
+                      <th>Max abs error</th>
+                      <th>Max rel error</th>
+                      <th>Samples</th>
+                      <th>Error magnitude</th>
+                    </tr>
+                  </thead>
+                  <tbody id="gc-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h3>CLI Output</h3>
+              </div>
+              <pre class="code-output" id="gc-output"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DIAGNOSE JSON -->
+      <section class="tab-panel" id="panel-import">
+        <div class="lab-grid">
+          <aside class="panel controls-panel">
+            <div class="panel-head">
+              <h2>Bring Your Own Run</h2>
+            </div>
+            <p class="panel-desc">
+              Paste metrics from PyTorch, JAX, or any custom training loop as a JSON
+              <code>TrainingRun</code>. Strings like <code>"NaN"</code> and <code>"Infinity"</code>
+              are supported.
+            </p>
+            <div class="sample-buttons">
+              <button class="chip-btn" type="button" data-sample="healthy">Sample: Healthy</button>
+              <button class="chip-btn" type="button" data-sample="nan">Sample: NaN Loss</button>
+              <button class="chip-btn" type="button" data-sample="exploding">Sample: Exploding Grad</button>
+              <button class="chip-btn" type="button" data-sample="dead">Sample: Dead ReLU</button>
+            </div>
+            <div class="field">
+              <label for="json-input">TrainingRun JSON</label>
+              <textarea id="json-input" class="json-textarea" spellcheck="false"></textarea>
+            </div>
+            <button class="primary-btn" id="diagnose-json-btn" type="button">Diagnose Payload</button>
+            <p class="form-error" id="json-error" role="alert" hidden></p>
+          </aside>
+
+          <div class="results-col">
+            <div class="panel verdict-banner safe" id="import-banner">
+              <div class="verdict-main">
+                <div class="verdict-title-row">
+                  <span class="verdict-pill safe" id="import-pill">—</span>
+                  <span class="meta-badge neutral" id="import-steps">0 steps</span>
+                </div>
+                <p class="verdict-summary" id="import-summary">
+                  Pick a sample or paste your own run metrics, then click Diagnose Payload.
+                </p>
+              </div>
+            </div>
+
+            <div class="panel chart-panel">
+              <div class="panel-head">
+                <h3>Imported loss curve</h3>
+              </div>
+              <div class="chart-wrap" id="import-loss-chart"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Diagnostic Report</h3>
+              </div>
+              <pre class="code-output" id="import-output"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: HOW IT WORKS -->
+      <section class="tab-panel" id="panel-guide">
+        <div class="guide-grid">
+          <div class="panel">
+            <h2>What plimsoll catches</h2>
+            <p class="panel-desc">
+              Every run produces three verdicts: <strong class="t-safe">SAFE</strong>,
+              <strong class="t-caution">CAUTION</strong> (learning problems), and
+              <strong class="t-overload">OVERLOAD</strong> (numerical failures). A run that has
+              already converged is not flagged for small gradients.
+            </p>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Check</th>
+                  <th>Severity</th>
+                  <th>What it detects</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>finite</code></td><td><span class="verdict-pill overload">OVERLOAD</span></td><td>Loss became <code>NaN</code> or <code>Inf</code>, and the exact step.</td></tr>
+                <tr><td><code>not_diverging</code></td><td><span class="verdict-pill overload">OVERLOAD</span></td><td>Loss climbed far above its best and initial value.</td></tr>
+                <tr><td><code>exploding:&lt;p&gt;</code></td><td><span class="verdict-pill overload">OVERLOAD</span></td><td>Peak gradient norm exceeded the ceiling or became non-finite.</td></tr>
+                <tr><td><code>converging</code></td><td><span class="verdict-pill caution">CAUTION</span></td><td>Final loss is not lower than initial loss.</td></tr>
+                <tr><td><code>no_plateau</code></td><td><span class="verdict-pill caution">CAUTION</span></td><td>Loss stopped improving well before the end (unless converged).</td></tr>
+                <tr><td><code>vanishing:&lt;p&gt;</code></td><td><span class="verdict-pill caution">CAUTION</span></td><td>Mean gradient norm over the last tenth collapsed below the floor.</td></tr>
+                <tr><td><code>dead:&lt;p&gt;</code></td><td><span class="verdict-pill caution">CAUTION</span></td><td>Most entries of a layer’s gradient are exactly zero.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="panel">
+            <h2>Repository architecture</h2>
+            <p class="panel-desc">
+              Small, readable, NumPy-only modules with zero framework lock-in.
+            </p>
+            <div class="module-list" id="module-list"></div>
+          </div>
+
+          <div class="panel">
+            <h2>What plimsoll does NOT do</h2>
+            <ul class="clean-list">
+              <li>It is not a deep-learning framework. Its tiny autodiff exists so diagnostics run with zero PyTorch/JAX install.</li>
+              <li>It does not profile throughput, latency, or GPU memory. Those are different load lines.</li>
+              <li>Vanishing checks read the last tenth of the run. Early transient failures that recovered appear in loss checks and peak gradient checks instead.</li>
+            </ul>
+          </div>
+
+          <div class="panel">
+            <h2>CI smoke-test usage</h2>
+            <p class="panel-desc">
+              Pass <code>--strict</code> to fail your CI build unless the verdict is <code>safe</code>,
+              and <code>--json</code> for machine-readable RFC-8259 output.
+            </p>
+            <pre class="code-output">plimsoll check --dataset xor --steps 400 --lr 0.3
+plimsoll check --dataset blobs --json
+plimsoll check --lr 20 --strict              # exits 1 on OVERLOAD
+plimsoll check --lr 1 --clip-norm 0.5 --steps 400 --strict
+plimsoll gradcheck --dataset regression --hidden 4
+plimsoll ui --port 8787</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>plimsoll — MIT License</span>
+      <span>Built for reproducible numerical diagnostics · Runs 100% locally</span>
+    </footer>
+  </div>
+
+  <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

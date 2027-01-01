@@ -35,10 +35,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
         steps=args.steps,
         learning_rate=args.lr,
         momentum=args.momentum,
+        clip_norm=args.clip_norm,
     )
-    report = diagnose(run, vanishing=args.vanishing, exploding=args.exploding)
+    report = diagnose(
+        run,
+        vanishing=args.vanishing,
+        exploding=args.exploding,
+        dead_fraction=args.dead_fraction,
+        plateau_tolerance=args.plateau_tolerance,
+    )
     if args.json:
-        print(json.dumps(report.to_dict(), indent=2))
+        print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
     else:
         print(report.text())
     if args.strict and report.verdict != "safe":
@@ -56,10 +63,17 @@ def _cmd_gradcheck(args: argparse.Namespace) -> int:
 
     result = check_gradients(loss, model.parameters(), eps=args.eps, seed=args.seed)
     if args.json:
-        print(json.dumps(result.to_dict(), indent=2))
+        print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
     else:
         print(result.text())
     return 0 if result.ok else 1
+
+
+def _cmd_ui(args: argparse.Namespace) -> int:
+    from .server import serve
+
+    serve(host=args.host, port=args.port, open_browser=not args.no_browser)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -74,9 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--steps", type=int, default=300)
     check.add_argument("--lr", type=float, default=0.5)
     check.add_argument("--momentum", type=float, default=0.0)
+    check.add_argument("--clip-norm", type=float, default=None)
     check.add_argument("--seed", type=int, default=0)
     check.add_argument("--vanishing", type=float, default=1e-7)
     check.add_argument("--exploding", type=float, default=1e3)
+    check.add_argument("--dead-fraction", type=float, default=0.9)
+    check.add_argument("--plateau-tolerance", type=float, default=1e-3)
     check.add_argument("--json", action="store_true")
     check.add_argument("--strict", action="store_true", help="exit 1 unless the verdict is safe")
     check.set_defaults(func=_cmd_check)
@@ -90,12 +107,22 @@ def build_parser() -> argparse.ArgumentParser:
     gradcheck.add_argument("--eps", type=float, default=1e-6)
     gradcheck.add_argument("--json", action="store_true")
     gradcheck.set_defaults(func=_cmd_gradcheck)
+
+    ui = sub.add_parser("ui", help="launch the interactive web UI")
+    ui.add_argument("--host", default="127.0.0.1")
+    ui.add_argument("--port", type=int, default=8787)
+    ui.add_argument("--no-browser", action="store_true")
+    ui.set_defaults(func=_cmd_ui)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    return int(args.func(args))
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

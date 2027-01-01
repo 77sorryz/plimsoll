@@ -68,16 +68,22 @@ class Tensor:
     def backward(self) -> None:
         order: list[Tensor] = []
         seen: set[int] = set()
+        stack: list[tuple[Tensor, bool]] = [(self, False)]
 
-        def visit(node: Tensor) -> None:
-            if id(node) in seen:
-                return
-            seen.add(id(node))
+        while stack:
+            node, expanded = stack.pop()
+            node_id = id(node)
+            if expanded:
+                order.append(node)
+                continue
+            if node_id in seen:
+                continue
+            seen.add(node_id)
+            stack.append((node, True))
             for child in node._children:
-                visit(child)
-            order.append(node)
+                if id(child) not in seen:
+                    stack.append((child, False))
 
-        visit(self)
         self.grad = np.ones_like(self.data)
         for node in reversed(order):
             node._backward()
@@ -130,6 +136,9 @@ class Tensor:
     def __truediv__(self, other: Any) -> Tensor:
         return self * as_tensor(other) ** -1.0
 
+    def __rtruediv__(self, other: Any) -> Tensor:
+        return as_tensor(other) * self**-1.0
+
     def __matmul__(self, other: Any) -> Tensor:
         other = as_tensor(other)
         if self.ndim != 2 or other.ndim != 2:
@@ -150,7 +159,10 @@ class Tensor:
 
         def _backward() -> None:
             if self.requires_grad:
-                self.grad = self.grad + out.grad * exponent * self.data ** (exponent - 1.0)
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                    local = exponent * self.data ** (exponent - 1.0)
+                    contrib = np.where(out.grad == 0.0, 0.0, out.grad * local)
+                self.grad = self.grad + contrib
 
         out._backward = _backward
         return out
@@ -198,7 +210,7 @@ class Tensor:
         out._backward = _backward
         return out
 
-    def sum(self, axis: int | None = None, keepdims: bool = False) -> Tensor:
+    def sum(self, axis: int | tuple[int, ...] | None = None, keepdims: bool = False) -> Tensor:
         out = self._result(self.data.sum(axis=axis, keepdims=keepdims), (self,), "sum")
 
         def _backward() -> None:
@@ -206,14 +218,20 @@ class Tensor:
                 return
             grad = out.grad
             if axis is not None and not keepdims:
-                grad = np.expand_dims(grad, axis)
+                axes = (axis,) if isinstance(axis, int) else axis
+                grad = np.expand_dims(grad, axes)
             self.grad = self.grad + np.broadcast_to(grad, self.data.shape)
 
         out._backward = _backward
         return out
 
-    def mean(self, axis: int | None = None, keepdims: bool = False) -> Tensor:
-        count = self.data.size if axis is None else self.data.shape[axis]
+    def mean(self, axis: int | tuple[int, ...] | None = None, keepdims: bool = False) -> Tensor:
+        if axis is None:
+            count = self.data.size
+        elif isinstance(axis, int):
+            count = self.data.shape[axis]
+        else:
+            count = int(np.prod([self.data.shape[a] for a in axis]))
         return self.sum(axis=axis, keepdims=keepdims) / float(count)
 
     def max(self, axis: int | None = None, keepdims: bool = False) -> Tensor:

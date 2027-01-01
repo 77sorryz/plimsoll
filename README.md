@@ -1,134 +1,260 @@
 # plimsoll
 
-A load line for training loops. `plimsoll` watches the numbers a training run
-produces — the loss curve, the gradient norm of every layer, the share of a
-gradient that is exactly zero — and tells you which of the usual failures you are
-heading into, before you spend another hour of compute on it.
+**A load line for training loops.** `plimsoll` monitors the numbers a training run produces — the loss curve, per-layer gradient norms, and zero-gradient share — and returns an actionable verdict (`SAFE`, `CAUTION`, or `OVERLOAD`) before you spend another hour of compute.
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-163042.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0b8a62.svg)](LICENSE)
+[![Runtime: NumPy only](https://img.shields.io/badge/runtime-NumPy%20only-1f6fb2.svg)](pyproject.toml)
+[![CI](https://github.com/Tuhin-SnapD/plimsoll/actions/workflows/ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/plimsoll/actions/workflows/ci.yml)
+
+Named after the load line painted on a ship's hull: one mark you can read at a glance that says how much load the structure is carrying, and when it is too much.
+
+![plimsoll interactive web UI showing the Hull Load Line gauge, presets, configuration controls, KPIs, and loss curve](docs/assets/ui-overview.png)
+
+---
+
+## Highlights
+
+- **Interactive local web UI (`plimsoll ui`)** — zero extra dependencies, zero CDN assets, works completely offline with inline SVG charts, light/dark themes, and one-click failure scenarios.
+- **7 concrete health checks & 3 verdicts** — distinguishes numerical failures (`OVERLOAD`) from learning problems (`CAUTION`) and healthy runs (`SAFE`), while suppressing false gradient alarms once a run has converged.
+- **Finite-difference gradient checker** — verifies analytic `backward()` gradients against central finite differences on non-contiguous or contiguous tensors without corrupting weights on failure.
+- **Bring your own training run** — diagnose metrics from PyTorch, JAX, or any custom loop via Python (`TrainingRun`) or the UI's JSON importer (including `"NaN"` and `"Infinity"` strings).
+- **CI-ready CLI** — `--strict` exits `1` whenever the verdict is not `safe`; `--json` always emits strict RFC-8259 JSON (`NaN`/`Inf` serialized as `null`).
+- **Tiny, readable core** — built strictly on Python stdlib + NumPy with iterative topological backprop (no recursion limit issues on deep graphs) and optional global-norm gradient clipping.
+
+---
+
+## Quickstart
+
+Requires **Python 3.10+**. No GPU, no PyTorch, no Node build step.
 
 ```console
-$ plimsoll check --dataset xor --steps 400 --lr 0.3
+git clone https://github.com/Tuhin-SnapD/plimsoll.git
+cd plimsoll
+pip install -e ".[dev]"
+```
+
+Launch the interactive diagnostic UI:
+
+```console
+plimsoll ui
+# plimsoll UI running at http://127.0.0.1:8787/ (Ctrl+C to stop)
+```
+
+Or run directly from the CLI:
+
+```console
+plimsoll check --dataset xor --steps 400 --lr 0.3
+```
+
+```console
 plimsoll: numerical health - SAFE
   loss      2.806e-01 -> 2.827e-06 over 400 steps
   grad      layer0.bias: last 2.15e-03, max 5.23e-01, zero 25%
   grad      layer0.weight: last 2.13e-03, max 5.18e-01, zero 50%
+  ...
   ok        finite: loss stayed finite
   ok        not_diverging: last 2.827e-06 against best 2.827e-06
   ok        converging: 2.806e-01 -> 2.827e-06
+  ok        no_plateau: flat because the loss has already converged
   ...
 ```
 
-The name is the mark painted on a ship's hull: one line you can read at a glance
-that says how much load the structure is carrying, and when it is too much.
+---
 
-## What it catches
+## Interactive Web UI
 
-| check | what it means |
+`plimsoll ui` starts a hardened local `ThreadingHTTPServer` bound to `127.0.0.1:8787` with security headers (`CSP`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), strict body/parameter validation, and Windows port-sharing protection (`allow_reuse_address = os.name != "nt"`).
+
+| Tab | What you can do |
 | --- | --- |
-| `finite` | the loss became `nan` or `inf`, and at which step |
-| `not_diverging` | the loss is climbing and far above its best value |
-| `converging` | the loss is not falling at all |
-| `no_plateau` | the loss stopped moving well before the end |
-| `vanishing:<param>` | a layer's gradient has collapsed to nothing |
-| `exploding:<param>` | a layer's gradient has blown past its ceiling |
-| `dead:<param>` | nearly the whole gradient for a layer is exactly zero |
+| **Training Lab** | Run seeded experiments across `xor`, `blobs`, and `regression`; tune layers, steps, learning rate, momentum, optional `clip_norm`, and diagnostic thresholds; inspect interactive loss, per-layer gradient norm, and zero-gradient charts; filter the check matrix; copy CLI commands, Python snippets, or download RFC-8259 JSON reports. |
+| **Gradient Check** | Run central finite-difference verification per parameter tensor (`eps`, `atol`, `rtol`, sample count, seed) with error bars, or toggle **Simulate broken backward()** to see a detached computation graph caught immediately. |
+| **Diagnose JSON** | Paste metrics from any external training loop (`losses`, `gradient_norms`, `zero_grad_fraction`, optional `thresholds`) or load one-click samples (`Healthy`, `NaN Loss`, `Exploding Grad`, `Dead ReLU`). |
+| **How It Works** | Browse every check, severity level, repository module, scope limitation, and CI smoke-test command. |
 
-Three verdicts: `safe`, `caution` (learning problems: stuck, vanishing, dead) and
-`overload` (numerical failure: non-finite, diverging, exploding). A run that has
-already converged is not flagged for its small gradients; that is what
-convergence looks like.
+### Built-in Scenarios
 
-## Install
+Each preset in the Training Lab is verified by the test suite to match its expected verdict:
+
+| Preset | Config | Verdict | What it demonstrates |
+| --- | --- | --- | --- |
+| **Healthy XOR** | `xor`, `[8, 8]`, `steps=400`, `lr=0.3` | `SAFE` | Converges cleanly to `~2.83e-6`. |
+| **Diverging LR** | `xor`, `[8, 8]`, `steps=40`, `lr=20` | `OVERLOAD` | Loss blows up past `1e+129`. |
+| **Clipped Recovery** | `xor`, `[8, 8]`, `steps=400`, `lr=1.0`, `clip_norm=0.5` | `SAFE` | Same `lr=1.0` overloads without clipping; clipping stabilizes updates. |
+| **Dead ReLUs** | `xor`, `[8, 8]`, `steps=250`, `lr=2.0`, `clip_norm=1.0` | `CAUTION` | Aggressive steps push ReLUs permanently to zero gradient. |
+| **Stalled / Plateau** | `xor`, `[8, 8]`, `steps=200`, `lr=1e-6` | `CAUTION` | Negligible updates trigger `no_plateau`. |
+| **Blobs (Cross-Entropy)** | `blobs`, `[10]`, `steps=200`, `lr=0.2`, `seed=1` | `SAFE` | 3-class clusters trained with shifted softmax cross-entropy. |
+| **Noisy Regression** | `regression`, `[8]`, `steps=150`, `lr=0.05` | `SAFE` | Fits `y = 2x - 1` with Gaussian noise using MSE loss. |
+
+---
+
+## What It Catches
+
+| Check | Severity | Meaning |
+| --- | --- | --- |
+| `finite` | `OVERLOAD` | The loss became `NaN` or `Inf`, reporting the exact step index. |
+| `not_diverging` | `OVERLOAD` | The final loss is far above its best value and above its initial value. |
+| `exploding:<param>` | `OVERLOAD` | A parameter's gradient norm exceeded the ceiling or became non-finite. |
+| `converging` | `CAUTION` | The final loss is not lower than the initial loss. |
+| `no_plateau` | `CAUTION` | The loss stopped improving well before the end (ignored once converged). |
+| `vanishing:<param>` | `CAUTION` | Mean gradient norm over the last tenth fell below the floor (ignored once converged). |
+| `dead:<param>` | `CAUTION` | Share of exactly-zero gradient entries exceeded the threshold (ignored once converged). |
+| `non_empty` | `CAUTION` | No training steps were recorded. |
+
+A run is `SAFE` when all checks pass, `CAUTION` for learning issues only, and `OVERLOAD` if any of `finite`, `not_diverging`, or `exploding` fails.
+
+---
+
+## CLI Reference
 
 ```console
-pip install -e ".[dev]"
+# Diagnose a training run
+plimsoll check --dataset xor --hidden 8 8 --steps 400 --lr 0.3
+plimsoll check --dataset blobs --json
+plimsoll check --lr 20 --strict                         # exits 1 when verdict != safe
+plimsoll check --lr 1 --clip-norm 0.5 --steps 400 --strict
+plimsoll check --vanishing 1e-5 --exploding 100 --dead-fraction 0.8 --plateau-tolerance 1e-4
+
+# Verify autodiff gradients against central finite differences
+plimsoll gradcheck --dataset regression --hidden 4 --eps 1e-6
+plimsoll gradcheck --dataset xor --json
+
+# Launch the interactive web UI
+plimsoll ui --host 127.0.0.1 --port 8787
+plimsoll ui --port 8787 --no-browser
 ```
 
-Python 3.10+, numpy. No framework, no GPU.
+`plimsoll check --strict` makes training smoke tests fail CI immediately on divergence, non-finite losses, or exploding gradients. Invalid arguments exit cleanly with code `2`.
 
-## Use it on your own loop
+---
 
-`plimsoll` ships a small autodiff (`Tensor`) and a training loop that records what
-a diagnosis needs, so the whole thing works without PyTorch. Bring your own model
-if you want — a diagnosis needs a `TrainingRun` with `losses`, `gradient_norms`
-and `zero_grad_fraction`:
+## Python API
+
+### Train and diagnose
 
 ```python
 import numpy as np
-from plimsoll import mlp, mse, train, diagnose
+from plimsoll import diagnose, mlp, mse, train, xor
 
-features, targets = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]), np.array(
-    [[0.0], [1.0], [1.0], [0.0]]
-)
+features, targets = xor()
 model = mlp(2, [8, 8], 1, np.random.default_rng(0))
-run = train(model, mse, features, targets, steps=400, learning_rate=0.3)
+run = train(
+    model,
+    mse,
+    features,
+    targets,
+    steps=400,
+    learning_rate=0.3,
+    momentum=0.0,
+    clip_norm=None,  # optional global-norm gradient clipping
+)
 
+report = diagnose(
+    run,
+    vanishing=1e-7,
+    exploding=1e3,
+    dead_fraction=0.9,
+    plateau_tolerance=1e-3,
+)
+print(report.verdict)            # "safe" | "caution" | "overload"
+print(report.converged)          # True
+print(report.text())             # formatted CLI report
+print(report.to_dict()["loss"])  # JSON-safe dict (NaN/Inf -> None)
+```
+
+### Diagnose your own training loop
+
+Any framework works — construct a `TrainingRun` with `losses`, `gradient_norms`, and `zero_grad_fraction`:
+
+```python
+from plimsoll import TrainingRun, diagnose
+
+run = TrainingRun(
+    losses=[1.0, 0.7, 0.4, 0.15, 0.03],
+    gradient_norms={"encoder.weight": [0.8, 0.6, 0.4, 0.2, 0.08]},
+    zero_grad_fraction={"encoder.weight": [0.05, 0.08, 0.1, 0.12, 0.15]},
+)
 report = diagnose(run)
-print(report.verdict)            # safe
-print(report.text())             # the table above
-print(report.to_dict()["loss"])  # {'first': 0.28, 'last': 2.8e-06, 'steps': 400}
 ```
 
-Thresholds are arguments, not constants:
+### Verify gradients
 
 ```python
-diagnose(run, vanishing=1e-5, exploding=1e2, dead_fraction=0.8, plateau_tolerance=1e-4)
+import numpy as np
+from plimsoll import as_tensor, check_gradients, mlp, mse, xor
+
+features, targets = xor()
+model = mlp(2, [4], 1, np.random.default_rng(0))
+inputs, expected = as_tensor(features), as_tensor(targets)
+
+result = check_gradients(
+    lambda: mse(model(inputs), expected),
+    model.parameters(),
+    eps=1e-6,
+    atol=1e-6,
+    rtol=1e-4,
+    max_elements=8,
+)
+print(result.ok)      # True
+print(result.text())
 ```
 
-## Check your gradients
+---
 
-Finite differences against the analytic gradient, on a sample of each parameter:
+## Local HTTP API
 
-```python
-from plimsoll import check_gradients
+When `plimsoll ui` is running, the server exposes these JSON endpoints:
 
-result = check_gradients(lambda: mse(model(inputs), expected), model.parameters())
-print(result.ok, result.text())
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/health` | Liveness check returning `{"status": "ok", "version": ...}`. |
+| `GET` | `/api/meta` | Version, datasets, verdicts, defaults, limits, presets, and module map. |
+| `POST` | `/api/run` | Train a seeded MLP, diagnose it, and return report, text, series, and CLI command. |
+| `POST` | `/api/gradcheck` | Run finite-difference gradient checking (supports `simulate_bug: true`). |
+| `POST` | `/api/diagnose` | Diagnose a custom JSON `TrainingRun` (accepts `"NaN"` / `"Infinity"` strings). |
+
+---
+
+## Scope & Limitations
+
+- Not a deep-learning framework — the included NumPy autodiff exists so diagnostics and demos work with zero framework install.
+- Does not profile throughput, latency, or GPU memory; those are different load lines.
+- Vanishing and dead-gradient checks inspect the final tenth / last step of the run. Transient failures that recovered earlier are captured in peak gradient and loss checks.
+
+---
+
+## Project Layout
+
+```text
+src/plimsoll/
+  tensor.py          reverse-mode autodiff over NumPy (iterative backprop)
+  nn.py              seeded Dense layers, Sequential stack, mlp builder
+  train.py           full-batch training loop with momentum and clip_norm
+  diagnostics.py     7 checks, verdicts, finite-difference gradcheck, JSON-safe reports
+  datasets.py        built-in reproducible datasets: xor, blobs, regression
+  cli.py             check, gradcheck, and ui commands
+  server.py          dependency-free local HTTP API server
+  static/            offline-first HTML, CSS, JS, and inline SVG chart UI
+docs/assets/         README screenshots
+tests/               autodiff, training, verdicts, CLI, fixes, and HTTP server tests
+examples/            standalone diagnosed run script
 ```
+
+---
+
+## Development & Testing
 
 ```console
-$ plimsoll gradcheck
-plimsoll: gradient check - ok
-  ok    layer0.weight: abs 2.58e-10, rel 1.27e-09 over 8 samples
-  ok    layer0.bias: abs 5.00e-08, rel 3.56e-08 over 4 samples
+ruff check .
+pytest
+node --check src/plimsoll/static/app.js   # optional JS syntax check
+python examples/diagnose_run.py
+python examples/diagnose_run.py 20        # diverging run (exits 1)
 ```
 
-A wrong `backward` shows up as a large absolute error on the parameter that owns
-it, which is usually enough to find the op.
+CI runs `ruff check .` and `pytest` across Python 3.10, 3.11, 3.12, and 3.13 (see [.github/workflows/ci.yml](.github/workflows/ci.yml)). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-## CLI
-
-```console
-plimsoll check     --dataset xor --steps 400 --lr 0.3          # text report
-plimsoll check     --dataset blobs --json                      # machine-readable
-plimsoll check     --lr 20 --strict                            # exit 1 when not safe
-plimsoll gradcheck --dataset regression --hidden 4
-```
-
-`--strict` makes the command fail unless the verdict is `safe`, so a training
-smoke test in CI fails on a divergence instead of printing a warning nobody reads.
-
-## What it does not do
-
-- It does not train your model for you, and it is not a framework: the autodiff
-  here exists so the diagnostics have something real to measure.
-- It does not profile speed or memory. Those are different load lines.
-- It reads the last tenth of the run for the gradient checks. A failure that
-  happened early and recovered is visible in the loss checks, not the gradient
-  ones.
-
-## Layout
-
-```
-src/plimsoll/tensor.py        reverse-mode autodiff over numpy
-src/plimsoll/nn.py            dense layers, seeded init
-src/plimsoll/train.py         training loop that records losses and gradient norms
-src/plimsoll/diagnostics.py   checks, verdict, finite-difference gradient check
-src/plimsoll/datasets.py      xor, blobs, regression
-src/plimsoll/cli.py           check and gradcheck
-tests/                        gradient maths, training, verdicts, CLI
-examples/                     a diagnosed run, printed
-```
-
-## Licence
+## License
 
 MIT. See [LICENSE](LICENSE).

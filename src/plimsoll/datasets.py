@@ -19,6 +19,12 @@ def blobs(
     spread: float = 0.6,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Gaussian clusters on a circle, returned with one-hot targets."""
+    if per_class <= 0:
+        raise ValueError("per_class must be positive")
+    if classes <= 0:
+        raise ValueError("classes must be positive")
+    if spread < 0:
+        raise ValueError("spread must be non-negative")
     angles = np.linspace(0.0, 2.0 * np.pi, classes, endpoint=False)
     centres = np.stack([np.cos(angles), np.sin(angles)], axis=1) * 2.0
     features = np.concatenate(
@@ -34,6 +40,10 @@ def regression(
     rng: np.random.Generator, n: int = 80, noise: float = 0.1
 ) -> tuple[np.ndarray, np.ndarray]:
     """A noisy line: y = 2x - 1."""
+    if n <= 0:
+        raise ValueError("n must be positive")
+    if noise < 0:
+        raise ValueError("noise must be non-negative")
     features = rng.uniform(-2.0, 2.0, size=(n, 1))
     targets = 2.0 * features - 1.0 + rng.normal(0.0, noise, size=(n, 1))
     return features, targets

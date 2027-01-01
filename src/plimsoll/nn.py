@@ -23,6 +23,8 @@ class Dense:
         activation: str = "relu",
         name: str | None = None,
     ) -> None:
+        if n_in <= 0 or n_out <= 0:
+            raise ValueError("layer dimensions n_in and n_out must be positive")
         if activation not in ACTIVATIONS:
             raise ValueError(f"activation must be one of {ACTIVATIONS}")
         scale = np.sqrt(2.0 / n_in) if activation == "relu" else np.sqrt(1.0 / n_in)
@@ -73,6 +75,10 @@ class Sequential:
 
 def mlp(n_in: int, hidden: Sequence[int], n_out: int, rng: np.random.Generator) -> Sequential:
     """Build ``n_in -> hidden... -> n_out`` with ReLU inside and a linear head."""
+    if n_in <= 0 or n_out <= 0:
+        raise ValueError("n_in and n_out must be positive")
+    if any(size <= 0 for size in hidden):
+        raise ValueError("hidden layer sizes must be positive")
     sizes = [n_in, *hidden, n_out]
     layers = [
         Dense(sizes[index], sizes[index + 1], rng, activation="relu", name=f"layer{index}")

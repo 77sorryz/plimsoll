@@ -17,6 +17,14 @@ from .tensor import Tensor
 VERDICTS = ("safe", "caution", "overload")
 
 
+def _json_safe(value: float | None) -> float | None:
+    """Convert non-finite floats to ``None`` so reports serialize as valid JSON."""
+    if value is None:
+        return None
+    number = float(value)
+    return number if np.isfinite(number) else None
+
+
 @dataclass
 class Check:
     """One thing that was measured, and whether it stayed inside its mark."""
@@ -31,7 +39,7 @@ class Check:
             "name": self.name,
             "ok": self.ok,
             "detail": self.detail,
-            "value": self.value,
+            "value": _json_safe(self.value),
         }
 
 
@@ -55,14 +63,18 @@ class HealthReport:
             "verdict": self.verdict,
             "converged": self.converged,
             "loss": {
-                "first": self.losses[0] if self.losses else None,
-                "last": self.losses[-1] if self.losses else None,
+                "first": _json_safe(self.losses[0]) if self.losses else None,
+                "last": _json_safe(self.losses[-1]) if self.losses else None,
                 "steps": len(self.losses),
             },
             "gradient_norms": {
                 name: {
-                    **_series_summary(values),
-                    "zero_fraction": self.zero_grad_fraction.get(name, [0.0])[-1],
+                    **_series_summary(values, json_safe=True),
+                    "zero_fraction": _json_safe(
+                        self.zero_grad_fraction[name][-1]
+                        if self.zero_grad_fraction.get(name)
+                        else 0.0
+                    ),
                 }
                 for name, values in self.gradient_norms.items()
             },
@@ -76,7 +88,8 @@ class HealthReport:
             lines.append(f"  loss      {first:.3e} -> {last:.3e} over {len(self.losses)} steps")
         for name, values in sorted(self.gradient_norms.items()):
             summary = _series_summary(values)
-            dead = self.zero_grad_fraction.get(name, [0.0])[-1]
+            dead_series = self.zero_grad_fraction.get(name)
+            dead = dead_series[-1] if dead_series else 0.0
             lines.append(
                 f"  grad      {name}: last {summary['last']:.2e}, max {summary['max']:.2e}, "
                 f"zero {dead:.0%}"
@@ -87,16 +100,22 @@ class HealthReport:
         return "\n".join(lines)
 
 
-def _series_summary(values: list[float]) -> dict[str, float]:
+def _series_summary(values: list[float], *, json_safe: bool = False) -> dict[str, float | None]:
     if not values:
         return {"first": 0.0, "last": 0.0, "max": 0.0, "mean_last_tenth": 0.0}
     tail = values[-max(1, len(values) // 10) :]
-    return {
+    finite_values = [value for value in values if np.isfinite(value)]
+    peak = max(finite_values) if finite_values else float("nan")
+    mean_tail = float(np.mean(tail))
+    raw: dict[str, float | None] = {
         "first": values[0],
         "last": values[-1],
-        "max": max(values),
-        "mean_last_tenth": float(np.mean(tail)),
+        "max": peak if all(np.isfinite(value) for value in values) else float("nan"),
+        "mean_last_tenth": mean_tail,
     }
+    if json_safe:
+        return {key: _json_safe(val) for key, val in raw.items()}
+    return raw
 
 
 def diagnose(
@@ -108,8 +127,22 @@ def diagnose(
     plateau_tolerance: float = 1e-3,
 ) -> HealthReport:
     """Read a :class:`plimsoll.train.TrainingRun` and say how it went."""
+    if not np.isfinite(vanishing) or vanishing < 0:
+        raise ValueError("vanishing must be finite and non-negative")
+    if not np.isfinite(exploding) or exploding <= 0:
+        raise ValueError("exploding must be finite and positive")
+    if vanishing > exploding:
+        raise ValueError("vanishing threshold must not exceed exploding threshold")
+    if not np.isfinite(dead_fraction) or not (0.0 <= dead_fraction <= 1.0):
+        raise ValueError("dead_fraction must be between 0 and 1")
+    if not np.isfinite(plateau_tolerance) or plateau_tolerance < 0:
+        raise ValueError("plateau_tolerance must be finite and non-negative")
+
     losses = [float(value) for value in run.losses]
     checks: list[Check] = []
+
+    if not losses:
+        checks.append(Check("non_empty", False, "no training steps were recorded", 0.0))
 
     finite = all(np.isfinite(value) for value in losses)
     first_bad = next((index for index, value in enumerate(losses) if not np.isfinite(value)), None)
@@ -134,7 +167,7 @@ def diagnose(
                 "not_diverging",
                 not diverging,
                 f"last {last:.3e} against best {best:.3e}",
-                last / best if best else None,
+                _json_safe(last / best) if best else None,
             )
         )
         falling = last < losses[0]
@@ -149,7 +182,7 @@ def diagnose(
         window = max(1, len(losses) // 5)
         before = float(np.mean(losses[-2 * window : -window] or losses[:window]))
         after = float(np.mean(losses[-window:]))
-        improvement = (before - after) / before if before else 0.0
+        improvement = (before - after) / abs(before) if before else 0.0
         if converged:
             plateau_ok, plateau_detail = (
                 True,
@@ -157,45 +190,78 @@ def diagnose(
             )
         else:
             plateau_ok = improvement > plateau_tolerance
-            plateau_detail = f"{improvement:.2%} improvement over the last {window} steps"
+            pct = (
+                f"{improvement:.2%}"
+                if abs(improvement) < 100.0
+                else f"{improvement * 100.0:.2e}%"
+            )
+            plateau_detail = f"{pct} improvement over the last {window} steps"
         checks.append(Check("no_plateau", plateau_ok, plateau_detail, improvement))
 
     norms = {
         name: [float(value) for value in values] for name, values in run.gradient_norms.items()
     }
     for name, values in sorted(norms.items()):
-        tail = float(np.mean(values[-max(1, len(values) // 10) :])) if values else 0.0
-        if converged:
-            vanishing_ok, vanishing_detail = (
-                True,
-                f"mean gradient {tail:.2e}, small because the loss has converged",
+        non_finite_step = next(
+            (index for index, value in enumerate(values) if not np.isfinite(value)), None
+        )
+        finite_values = [value for value in values if np.isfinite(value)]
+        tail_slice = values[-max(1, len(values) // 10) :] if values else []
+        tail_finite = [value for value in tail_slice if np.isfinite(value)]
+        tail = float(np.mean(tail_finite)) if tail_finite else float("nan")
+        if non_finite_step is not None and not tail_finite:
+            vanishing_ok = True
+            vanishing_detail = f"gradient became non-finite at step {non_finite_step}"
+            vanishing_value: float | None = None
+        elif converged:
+            vanishing_ok = True
+            vanishing_detail = f"mean gradient {tail:.2e}, small because the loss has converged"
+            vanishing_value = tail if values else 0.0
+        else:
+            measured_tail = tail if values else 0.0
+            vanishing_ok = measured_tail >= vanishing
+            vanishing_detail = (
+                f"mean gradient {measured_tail:.2e} against a floor of {vanishing:.0e}"
+            )
+            vanishing_value = measured_tail
+        checks.append(Check(f"vanishing:{name}", vanishing_ok, vanishing_detail, vanishing_value))
+
+        if non_finite_step is not None:
+            checks.append(
+                Check(
+                    f"exploding:{name}",
+                    False,
+                    f"gradient became {values[non_finite_step]} at step {non_finite_step}",
+                    None,
+                )
             )
         else:
-            vanishing_ok = tail >= vanishing
-            vanishing_detail = f"mean gradient {tail:.2e} against a floor of {vanishing:.0e}"
-        checks.append(Check(f"vanishing:{name}", vanishing_ok, vanishing_detail, tail))
-        peak = max(values) if values else 0.0
-        checks.append(
-            Check(
-                f"exploding:{name}",
-                peak <= exploding,
-                f"peak gradient {peak:.2e} against a ceiling of {exploding:.0e}",
-                peak,
+            peak = max(finite_values) if finite_values else 0.0
+            checks.append(
+                Check(
+                    f"exploding:{name}",
+                    peak <= exploding,
+                    f"peak gradient {peak:.2e} against a ceiling of {exploding:.0e}",
+                    peak,
+                )
             )
-        )
 
     dead = getattr(run, "zero_grad_fraction", {}) or {}
     for name, values in sorted(dead.items()):
         fraction = float(values[-1]) if values else 0.0
-        if converged:
-            dead_ok, dead_detail = (
-                True,
-                f"{fraction:.0%} of the gradient is zero, expected at convergence",
-            )
+        if not np.isfinite(fraction):
+            dead_ok = False
+            dead_detail = "zero-gradient fraction is non-finite"
+            dead_value: float | None = None
+        elif converged:
+            dead_ok = True
+            dead_detail = f"{fraction:.0%} of the gradient is zero, expected at convergence"
+            dead_value = fraction
         else:
             dead_ok = fraction <= dead_fraction
             dead_detail = f"{fraction:.0%} of the gradient is exactly zero"
-        checks.append(Check(f"dead:{name}", dead_ok, dead_detail, fraction))
+            dead_value = fraction
+        checks.append(Check(f"dead:{name}", dead_ok, dead_detail, dead_value))
 
     failing = {check.name.split(":")[0] for check in checks if not check.ok}
     if failing & {"finite", "not_diverging", "exploding"}:
@@ -225,8 +291,8 @@ class ParamCheck:
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
-            "max_abs_error": self.max_abs_error,
-            "max_rel_error": self.max_rel_error,
+            "max_abs_error": _json_safe(self.max_abs_error),
+            "max_rel_error": _json_safe(self.max_rel_error),
             "samples": self.samples,
             "ok": self.ok,
         }
@@ -265,6 +331,15 @@ def check_gradients(
     seed: int = 0,
 ) -> GradientCheck:
     """Compare analytic gradients from ``fn`` with central finite differences."""
+    if not np.isfinite(eps) or eps <= 0:
+        raise ValueError("eps must be finite and positive")
+    if not np.isfinite(atol) or atol < 0:
+        raise ValueError("atol must be finite and non-negative")
+    if not np.isfinite(rtol) or rtol < 0:
+        raise ValueError("rtol must be finite and non-negative")
+    if max_elements <= 0:
+        raise ValueError("max_elements must be positive")
+
     for tensor in params.values():
         tensor.zero_grad()
     value = fn()
@@ -275,28 +350,42 @@ def check_gradients(
 
     rng = np.random.default_rng(seed)
     results: list[ParamCheck] = []
-    for name, tensor in params.items():
-        flat = tensor.data.reshape(-1)
-        count = min(max_elements, flat.size)
-        indices = rng.choice(flat.size, size=count, replace=False)
-        worst_abs = 0.0
-        worst_rel = 0.0
-        passed = True
-        for index in indices:
-            original = flat[index]
-            flat[index] = original + eps
-            plus = fn().item()
-            flat[index] = original - eps
-            minus = fn().item()
-            flat[index] = original
-            numeric = (plus - minus) / (2.0 * eps)
-            reference = float(analytic[name].reshape(-1)[index])
-            error = abs(numeric - reference)
-            scale = max(abs(numeric) + abs(reference), 1e-12)
-            worst_abs = max(worst_abs, error)
-            worst_rel = max(worst_rel, error / scale)
-            passed = passed and error <= atol + rtol * abs(reference)
-            for leaf in params.values():
-                leaf.zero_grad()
-        results.append(ParamCheck(name, worst_abs, worst_rel, count, passed))
+    try:
+        for name, tensor in params.items():
+            total = tensor.data.size
+            count = min(max_elements, total)
+            indices = rng.choice(total, size=count, replace=False) if count else []
+            worst_abs = 0.0
+            worst_rel = 0.0
+            passed = True
+            analytic_flat = analytic[name].reshape(-1)
+            for index in indices:
+                coords = np.unravel_index(int(index), tensor.data.shape)
+                original = float(tensor.data[coords])
+                try:
+                    tensor.data[coords] = original + eps
+                    plus = fn().item()
+                    tensor.data[coords] = original - eps
+                    minus = fn().item()
+                finally:
+                    tensor.data[coords] = original
+                numeric = (plus - minus) / (2.0 * eps)
+                reference = float(analytic_flat[int(index)])
+                error = abs(numeric - reference)
+                if not np.isfinite(error):
+                    worst_abs = float("nan")
+                    worst_rel = float("nan")
+                    passed = False
+                else:
+                    scale = max(abs(numeric) + abs(reference), 1e-12)
+                    if np.isfinite(worst_abs):
+                        worst_abs = max(worst_abs, error)
+                        worst_rel = max(worst_rel, error / scale)
+                    passed = passed and error <= atol + rtol * abs(reference)
+                for leaf in params.values():
+                    leaf.zero_grad()
+            results.append(ParamCheck(name, worst_abs, worst_rel, count, passed))
+    finally:
+        for leaf in params.values():
+            leaf.zero_grad()
     return GradientCheck(params=results)

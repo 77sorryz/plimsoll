@@ -1,11 +1,15 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 
 def run(*args, cwd):
-    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "PYTHONPATH": str(Path(cwd) / "src")}
+    env = {"PYTHONPATH": str(Path(cwd) / "src")}
+    for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP"):
+        if key in os.environ:
+            env[key] = os.environ[key]
     return subprocess.run(
         [sys.executable, "-m", "plimsoll", *args],
         cwd=cwd,
@@ -17,10 +21,10 @@ def run(*args, cwd):
 
 def project(tmp_path: Path) -> Path:
     root = tmp_path / "project"
-    (root / "src").mkdir(parents=True)
+    pkg = root / "src" / "plimsoll"
+    pkg.mkdir(parents=True)
     for item in Path("src/plimsoll").glob("*.py"):
-        (root / "src" / "plimsoll").mkdir(exist_ok=True)
-        (root / "src" / "plimsoll" / item.name).write_text(item.read_text())
+        (pkg / item.name).write_text(item.read_text(encoding="utf-8"), encoding="utf-8")
     return root
 
 
@@ -54,3 +58,21 @@ def test_gradcheck_exits_zero_when_gradients_agree(tmp_path):
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
     assert payload["params"]
+
+
+def test_strict_json_mode_outputs_valid_rfc8259_json_on_overload(tmp_path):
+    root = project(tmp_path)
+    result = run("check", "--steps", "40", "--lr", "20", "--json", "--strict", cwd=root)
+    assert result.returncode == 1
+    payload = json.loads(
+        result.stdout,
+        parse_constant=lambda token: (_ for _ in ()).throw(AssertionError(f"bad JSON: {token}")),
+    )
+    assert payload["verdict"] == "overload"
+
+
+def test_invalid_cli_arguments_exit_nonzero_cleanly(tmp_path):
+    root = project(tmp_path)
+    result = run("check", "--steps", "-5", cwd=root)
+    assert result.returncode == 2
+    assert "non-negative" in result.stderr
